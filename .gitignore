@@ -1,0 +1,6 @@
+hw2
+lex.yy.*
+*.o
+*.res
+*.zip
+compilatoin-HW2/
