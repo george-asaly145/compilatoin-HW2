@@ -136,18 +136,269 @@ namespace {
         return *n.children[i];
     }
 
-    // Funcs -> <epsilon>
+    std::shared_ptr<ast::Exp> buildExp(const ParseTreeNode &n);
+    std::shared_ptr<ast::Statement> buildStatement(const ParseTreeNode &n);
+    std::shared_ptr<ast::Statements> buildStatements(const ParseTreeNode &n);
+
+    std::shared_ptr<ast::PrimitiveType> buildType(const ParseTreeNode &n) {
+        const ParseTreeNode &tok = child(n, 0);
+        yylineno = tok.token.location.start.line;
+        if (tok.label == "INT") {
+            return std::make_shared<ast::PrimitiveType>(ast::BuiltInType::INT);
+        } else if (tok.label == "BYTE") {
+            return std::make_shared<ast::PrimitiveType>(ast::BuiltInType::BYTE);
+        } else {
+            return std::make_shared<ast::PrimitiveType>(ast::BuiltInType::BOOL);
+        }
+    }
+
+    std::shared_ptr<ast::PrimitiveType> buildRetType(const ParseTreeNode &n) {
+        const ParseTreeNode &first = child(n, 0);
+        if (first.isLeaf) {
+            yylineno = first.token.location.start.line;
+            return std::make_shared<ast::PrimitiveType>(ast::BuiltInType::VOID);
+        }
+        return buildType(first);
+    }
+
+    std::shared_ptr<ast::ExpList> buildExpList(const ParseTreeNode &n) {
+        auto exp = buildExp(child(n, 0));
+        if (n.children.size() == 1) {
+            return std::make_shared<ast::ExpList>(exp);
+        }
+        auto rest = buildExpList(child(n, 2));
+        rest->push_front(exp);
+        return rest;
+    }
+
+    std::shared_ptr<ast::Call> buildCall(const ParseTreeNode &n) {
+        const ParseTreeNode &idNode = child(n, 0);
+        yylineno = idNode.token.location.start.line;
+        auto id = std::make_shared<ast::ID>(idNode.token.value.c_str());
+
+        if (n.children.size() == 3) {
+            yylineno = id->line;
+            return std::make_shared<ast::Call>(id);
+        }
+        auto args = buildExpList(child(n, 2));
+        yylineno = id->line;
+        return std::make_shared<ast::Call>(id, args);
+    }
+
+    std::shared_ptr<ast::Exp> buildExp(const ParseTreeNode &n) {
+        if (n.children.size() == 1) {
+            const ParseTreeNode &only = child(n, 0);
+            if (only.isLeaf) {
+                yylineno = only.token.location.start.line;
+                if (only.label == "NUM") {
+                    return std::make_shared<ast::Num>(only.token.value.c_str());
+                } else if (only.label == "NUM_B") {
+                    return std::make_shared<ast::NumB>(only.token.value.c_str());
+                } else if (only.label == "STRING") {
+                    return std::make_shared<ast::String>(only.token.value.c_str());
+                } else if (only.label == "TRUE") {
+                    return std::make_shared<ast::Bool>(true);
+                } else if (only.label == "FALSE") {
+                    return std::make_shared<ast::Bool>(false);
+                } else {
+                    return std::make_shared<ast::ID>(only.token.value.c_str());
+                }
+            }
+            if (only.label == "Call") {
+                return buildCall(only);
+            }
+            return buildExp(only);
+        }
+
+        if (n.children.size() == 2) {
+            auto exp = buildExp(child(n, 1));
+            yylineno = child(n, 0).token.location.start.line;
+            return std::make_shared<ast::Not>(exp);
+        }
+
+        if (n.children.size() == 3) {
+            if (child(n, 0).label == "LPAREN") {
+                return buildExp(child(n, 1));
+            }
+
+            auto left = buildExp(child(n, 0));
+            auto right = buildExp(child(n, 2));
+            const ParseTreeNode &opNode = child(n, 1);
+            yylineno = opNode.token.location.start.line;
+            const std::string &op = opNode.label;
+
+            if (op == "OR") {
+                return std::make_shared<ast::Or>(left, right);
+            } else if (op == "AND") {
+                return std::make_shared<ast::And>(left, right);
+            } else if (op == "EQ") {
+                return std::make_shared<ast::RelOp>(left, right, ast::RelOpType::EQ);
+            } else if (op == "NE") {
+                return std::make_shared<ast::RelOp>(left, right, ast::RelOpType::NE);
+            } else if (op == "LT") {
+                return std::make_shared<ast::RelOp>(left, right, ast::RelOpType::LT);
+            } else if (op == "GT") {
+                return std::make_shared<ast::RelOp>(left, right, ast::RelOpType::GT);
+            } else if (op == "LE") {
+                return std::make_shared<ast::RelOp>(left, right, ast::RelOpType::LE);
+            } else if (op == "GE") {
+                return std::make_shared<ast::RelOp>(left, right, ast::RelOpType::GE);
+            } else if (op == "ADD") {
+                return std::make_shared<ast::BinOp>(left, right, ast::BinOpType::ADD);
+            } else if (op == "SUB") {
+                return std::make_shared<ast::BinOp>(left, right, ast::BinOpType::SUB);
+            } else if (op == "MUL") {
+                return std::make_shared<ast::BinOp>(left, right, ast::BinOpType::MUL);
+            } else {
+                return std::make_shared<ast::BinOp>(left, right, ast::BinOpType::DIV);
+            }
+        }
+
+        if (child(n, 0).label == "ID") {
+            const ParseTreeNode &idNode = child(n, 0);
+            yylineno = idNode.token.location.start.line;
+            auto id = std::make_shared<ast::ID>(idNode.token.value.c_str());
+            auto index = buildExp(child(n, 2));
+            yylineno = id->line;
+            return std::make_shared<ast::ArrayDereference>(id, index);
+        }
+
+        auto targetType = buildType(child(n, 1));
+        auto exp = buildExp(child(n, 3));
+        yylineno = child(n, 0).token.location.start.line;
+        return std::make_shared<ast::Cast>(exp, targetType);
+    }
+
+    std::shared_ptr<ast::Statement> buildStatement(const ParseTreeNode &n) {
+        if (n.label == "Statement") {
+            return buildStatement(child(n, 0));
+        }
+
+        const ParseTreeNode &first = child(n, 0);
+
+        if (first.label == "LBRACE") {
+            return buildStatements(child(n, 1));
+        } else if (first.label == "Type") {
+            auto primType = buildType(first);
+            const ParseTreeNode &idNode = child(n, 1);
+            yylineno = idNode.token.location.start.line;
+            auto id = std::make_shared<ast::ID>(idNode.token.value.c_str());
+
+            if (n.children.size() == 3) {
+                yylineno = id->line;
+                return std::make_shared<ast::VarDecl>(id, primType);
+            } else if (n.children.size() == 5) {
+                auto initExp = buildExp(child(n, 3));
+                yylineno = id->line;
+                return std::make_shared<ast::VarDecl>(id, primType, initExp);
+            } else {
+                auto len = buildExp(child(n, 3));
+                yylineno = id->line;
+                auto arrType = std::make_shared<ast::ArrayType>(primType->type, len);
+                return std::make_shared<ast::VarDecl>(id, arrType);
+            }
+        } else if (first.label == "ID") {
+            yylineno = first.token.location.start.line;
+            auto id = std::make_shared<ast::ID>(first.token.value.c_str());
+
+            if (n.children.size() == 4) {
+                auto exp = buildExp(child(n, 2));
+                yylineno = id->line;
+                return std::make_shared<ast::Assign>(id, exp);
+            } else {
+                auto index = buildExp(child(n, 2));
+                auto exp = buildExp(child(n, 5));
+                yylineno = id->line;
+                return std::make_shared<ast::ArrayAssign>(id, exp, index);
+            }
+        } else if (first.label == "Call") {
+            return buildCall(first);
+        } else if (first.label == "RETURN") {
+            if (n.children.size() == 2) {
+                yylineno = first.token.location.start.line;
+                return std::make_shared<ast::Return>();
+            }
+            auto exp = buildExp(child(n, 1));
+            yylineno = first.token.location.start.line;
+            return std::make_shared<ast::Return>(exp);
+        } else if (first.label == "BREAK") {
+            yylineno = first.token.location.start.line;
+            return std::make_shared<ast::Break>();
+        } else if (first.label == "CONTINUE") {
+            yylineno = first.token.location.start.line;
+            return std::make_shared<ast::Continue>();
+        } else if (first.label == "IF") {
+            auto cond = buildExp(child(n, 2));
+            auto thenStmt = buildStatement(child(n, 4));
+            std::shared_ptr<ast::Statement> elseStmt = nullptr;
+            if (n.children.size() == 7) {
+                elseStmt = buildStatement(child(n, 6));
+            }
+            yylineno = first.token.location.start.line;
+            return std::make_shared<ast::If>(cond, thenStmt, elseStmt);
+        } else {
+            auto cond = buildExp(child(n, 2));
+            auto body = buildStatement(child(n, 4));
+            yylineno = first.token.location.start.line;
+            return std::make_shared<ast::While>(cond, body);
+        }
+    }
+
+    std::shared_ptr<ast::Statements> buildStatements(const ParseTreeNode &n) {
+        if (n.children.size() == 1) {
+            return std::make_shared<ast::Statements>(buildStatement(child(n, 0)));
+        }
+        auto stmts = buildStatements(child(n, 0));
+        stmts->push_back(buildStatement(child(n, 1)));
+        return stmts;
+    }
+
+    std::shared_ptr<ast::Formal> buildFormalDecl(const ParseTreeNode &n) {
+        auto type = buildType(child(n, 0));
+        const ParseTreeNode &idNode = child(n, 1);
+        yylineno = idNode.token.location.start.line;
+        auto id = std::make_shared<ast::ID>(idNode.token.value.c_str());
+        return std::make_shared<ast::Formal>(id, type);
+    }
+
+    std::shared_ptr<ast::Formals> buildFormalsList(const ParseTreeNode &n) {
+        auto formal = buildFormalDecl(child(n, 0));
+        if (n.children.size() == 1) {
+            return std::make_shared<ast::Formals>(formal);
+        }
+        auto rest = buildFormalsList(child(n, 2));
+        rest->push_front(formal);
+        return rest;
+    }
+
+    std::shared_ptr<ast::Formals> buildFormals(const ParseTreeNode &n) {
+        if (n.children.empty()) {
+            return std::make_shared<ast::Formals>();
+        }
+        return buildFormalsList(child(n, 0));
+    }
+
+    std::shared_ptr<ast::FuncDecl> buildFuncDecl(const ParseTreeNode &n) {
+        auto retType = buildRetType(child(n, 0));
+        const ParseTreeNode &idNode = child(n, 1);
+        yylineno = idNode.token.location.start.line;
+        auto id = std::make_shared<ast::ID>(idNode.token.value.c_str());
+        auto formals = buildFormals(child(n, 3));
+        auto body = buildStatements(child(n, 6));
+        yylineno = id->line;
+        return std::make_shared<ast::FuncDecl>(id, retType, formals, body);
+    }
+
+    // Funcs -> <epsilon> | FuncDecl Funcs
     std::shared_ptr<ast::Funcs> buildFuncs(const ParseTreeNode &n) {
         if (n.children.empty()) {
             return std::make_shared<ast::Funcs>();
         }
-
-        // TODO: the other rules of Funcs
-        std::cerr << "buildFuncs: rule not handled yet" << std::endl;
-        std::exit(1);
+        auto func = buildFuncDecl(child(n, 0));
+        auto rest = buildFuncs(child(n, 1));
+        rest->push_front(func);
+        return rest;
     }
-
-    // TODO: one build function per non-terminal (or group of similar ones)
 
 } // namespace
 
